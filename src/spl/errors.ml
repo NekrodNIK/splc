@@ -18,7 +18,11 @@ type t =
   | UnsupportedCallee
   | FewArgsToCall
   | BreakOutsideLoop
+  | TypeMismatch
+  | NumberOfArgsMismatch
 [@@deriving show]
+
+type error = t Located.t
 
 let to_string = function
   | UnterminatedMultilineComment -> "unterminated multi-line comment"
@@ -42,6 +46,8 @@ let to_string = function
   | UnsupportedCallee -> [%string "unsupported callee"]
   | FewArgsToCall -> [%string "too few arguments to function call"]
   | BreakOutsideLoop -> [%string "break outside loop"]
+  | TypeMismatch -> [%string "type mismatch"]
+  | NumberOfArgsMismatch -> [%string "number of args mismatch"]
 
 let underline_length = function
   | UnterminatedMultilineComment | UnterminatedStringLiteral
@@ -62,6 +68,8 @@ let underline_length = function
   | UnsupportedCallee -> 1
   | FewArgsToCall -> 1
   | BreakOutsideLoop -> 5
+  | TypeMismatch -> 1
+  | NumberOfArgsMismatch -> 1
 
 let red s = [%string "\x1b[31m%{s}\x1b[0m"]
 let bold s = [%string "\x1b[1m%{s}\x1b[0m"]

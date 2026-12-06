@@ -110,8 +110,7 @@ struct
     | Syntax.CastExpr (Located.At (_, type_), arg) ->
         make_node ~kind:"Cast"
           ~elems:[ expr_to_node arg ]
-          ~type_:(Syntax.type_to_string type_)
-          ()
+          ~type_:(Types.to_string type_) ()
     | Syntax.ErrorExpr err -> error_to_node err
 
   let rec stmt_to_node (Located.At (loc, stmt)) =
@@ -125,8 +124,7 @@ struct
     | Syntax.DeclStmt (mut, id, Located.At (_, type_), expr) ->
         make_node ~kind:"Declare"
           ~elems:[ ident_to_node id; expr_to_node expr ]
-          ~type_:(Syntax.type_to_string type_)
-          ~mut:(Syntax.mut_to_string mut) ()
+          ~type_:(Types.to_string type_) ~mut:(if mut then "Var" else "Val") ()
     | Syntax.AssignStmt (id, expr) ->
         make_node ~kind:"Assign"
           ~elems:[ ident_to_node id; expr_to_node expr ]
@@ -158,14 +156,14 @@ struct
     | Syntax.ExternTopDecl (id, params, At (_, return_type)) ->
         make_node ~kind:"ExternDecl"
           ~elems:(ident_to_node id :: List.map param_to_node params)
-          ~return_type:(Syntax.type_to_string return_type)
+          ~return_type:(Types.to_string return_type)
           ()
     | Syntax.FuncTopDecl (id, params, At (_, return_type), body) ->
         make_node ~kind:"FuncDecl"
           ~elems:
             ((ident_to_node id :: List.map param_to_node params)
             @ [ stmt_to_node body ])
-          ~return_type:(Syntax.type_to_string return_type)
+          ~return_type:(Types.to_string return_type)
           ()
 
   let ast_to_node (Located.At (loc, ast)) =

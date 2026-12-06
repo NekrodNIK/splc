@@ -21,9 +21,15 @@ let rec splc src_path out_path lr pr emit_llvm =
   if has_error then Cmd.Exit.some_error else Cmd.Exit.ok
 
 and run src lex src_path out_path emit_llvm =
-  let ast, errors = Spl.Parser.parse lex in
-  match errors with
-  | [] -> run_codegen ast src_path out_path emit_llvm
+  let parsetree, errors = Spl.Parser.parse lex in
+  let renamedtree, renamer_errors, num_ids =
+    Spl.Renamer.rename (Spl.Located.get parsetree)
+  in
+  let typedtree, tc_errors = Spl.Tc.to_typedtree renamedtree in
+  let sema_errors = Spl.Sema.check_ast typedtree in
+
+  match errors @ renamer_errors @ tc_errors @ sema_errors with
+  | [] -> run_codegen typedtree num_ids src_path out_path emit_llvm
   | errors ->
       let print_error error =
         let () = prerr_string (Spl.Errors.error_message src_path src error) in
@@ -32,12 +38,14 @@ and run src lex src_path out_path emit_llvm =
       let () = List.iter print_error errors in
       true
 
-and run_codegen ast src_path out_path emit_llvm =
+and run_codegen tree num_ids src_path out_path emit_llvm =
   let src_name = Filename.basename src_path in
   let llvm_out =
     if emit_llvm then out_path else Filename.temp_file "spl." ".ll"
   in
-  match Spl.Codegen.emit ~ast ~module_name:src_name ~output_path:llvm_out with
+  match
+    Spl.Codegen.emit ~tree ~num_ids ~module_name:src_name ~output_path:llvm_out
+  with
   | Ok () when emit_llvm -> false
   | Ok () -> (
       let runtime_dir = Filename.temp_dir "spl_runtime" "" in
@@ -71,13 +79,23 @@ and lexer_report lex lr_path =
   error_flag
 
 and parser_report lex pr_path =
-  let ast, parser_errors = Spl.Parser.parse lex in
-  let report = Spl.Report.report_ast ast in
+  let parsetree, parser_errors = Spl.Parser.parse lex in
+  let renamedtree, renamer_errors, num_ids =
+    Spl.Renamer.rename (Spl.Located.get parsetree)
+  in
+  let typedtree, tc_errors = Spl.Tc.to_typedtree renamedtree in
+  let sema_errors = Spl.Sema.check_ast typedtree in
+
+  let report = Spl.Report.report_ast parsetree in
   let () =
     Out_channel.with_open_text pr_path
       ((Fun.flip Yojson.Basic.pretty_to_channel) report)
   in
-  not (List.is_empty parser_errors)
+  not
+    (List.is_empty parser_errors
+    && List.is_empty renamer_errors
+    && List.is_empty sema_errors
+    && List.is_empty tc_errors)
 
 let cmd =
   Cmd.v (Cmd.info "splc")
