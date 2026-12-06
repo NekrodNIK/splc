@@ -1,4 +1,3 @@
-(* FIXME *)
 open Parser_base
 
 let parse_ident =
@@ -28,20 +27,20 @@ let parse_unop =
 
 let parse_type =
   satisfy_map "type" @@ function
-  | Int8 -> Some Syntax.Int8Type
-  | Int16 -> Some Syntax.Int16Type
-  | Int32 -> Some Syntax.Int32Type
-  | Int64 -> Some Syntax.Int64Type
-  | Bool -> Some Syntax.BoolType
-  | String -> Some Syntax.StringType
-  | Void -> Some Syntax.VoidType
+  | Int8 -> Some Types.Int8Type
+  | Int16 -> Some Types.Int16Type
+  | Int32 -> Some Types.Int32Type
+  | Int64 -> Some Types.Int64Type
+  | Bool -> Some Types.BoolType
+  | String -> Some Types.StringType
+  | Void -> Some Types.VoidType
   | _ -> None
 
 let parse_type_annotation =
   (let* _ = expect Colon in
    let+ typ = parse_type in
    typ)
-  <|> save_loc (return Syntax.UndefType)
+  <|> save_loc (return Types.UndefType)
 
 let recover_expr =
   let recovery (Located.At (loc, _) as error) =
@@ -97,7 +96,7 @@ and parse_cast_expr () =
          (Located.At
             ( loc,
               Syntax.CastExpr
-                ( At (err_loc, Syntax.VoidType),
+                ( At (err_loc, Types.VoidType),
                   At (err_loc, Syntax.ErrorExpr error) ) )))
   in
 
@@ -181,8 +180,8 @@ let parse_semi = expect Token.Semi <|> missing_semi
 let parse_decl_stmt =
   let* (At (loc, mut)) =
     satisfy_map "mutability keyword" (function
-      | Token.Val -> Some Syntax.Val
-      | Token.Var -> Some Syntax.Var
+      | Token.Val -> Some false
+      | Token.Var -> Some true
       | _ -> None)
   in
   let* id = parse_ident in
@@ -314,4 +313,4 @@ let parse_t = many parse_top_decl
 let parse lex =
   let state = make_initial_state lex in
   let ast, errors = run_parser parse_t state in
-  (ast, errors @ Sema.check_ast ast)
+  (ast, errors)
