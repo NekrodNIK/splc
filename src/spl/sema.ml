@@ -1,54 +1,76 @@
-module StringMap = Map.Make (String)
+module Ast = Typedtree
 
-type t = { env : Syntax.mut StringMap.t; errors : Errors.t Located.t list }
+type t = { errors : Errors.t Located.t list }
 
-let empty = { env = StringMap.empty; errors = [] }
-let add_error loc err st = { st with errors = At (loc, err) :: st.errors }
-let bind_id id mut st = { st with env = StringMap.add id mut st.env }
+let add_error loc err st = { errors = At (loc, err) :: st.errors }
+let check_list_fold f list_ st = List.fold_left (fun acc x -> f x acc) st list_
 
-let check_bound id loc st =
-  if StringMap.mem id st.env then add_error loc (Redeclaration id) st else st
-
-let check_assignable id loc st =
-  match StringMap.find_opt id st.env with
-  | None -> add_error loc (UndeclaredIdentifier id) st
-  | Some Syntax.Val -> add_error loc (AssignToImmutable id) st
-  | Some _ -> st
-
-let rec check_expr (Located.At (loc, expr)) st =
-  match expr with
-  | Syntax.IdentExpr id when not (StringMap.mem id st.env) ->
-      add_error loc (UndeclaredIdentifier id) st
-  | BinOpExpr (_, lhs, rhs) -> check_expr lhs st |> check_expr rhs
-  | UnaryOpExpr (_, rhs) -> check_expr rhs st
+let rec check_expr (expr : Ast.expr_node) st =
+  match expr.desc with
+  | CallExpr (callee, params) -> check_list_fold check_expr params st
   | _ -> st
 
-let rec check_stmt ?(in_loop = false) (Located.At (loc, stmt)) st =
-  match stmt with
-  | Syntax.DeclStmt (mut, At (_, id), rhs) ->
-      check_bound id loc st |> check_expr rhs |> bind_id id mut
-  | Syntax.AssignStmt (At (loc, id), rhs) ->
-      check_assignable id loc st |> check_expr rhs
-  | Syntax.ExprStmt _ -> add_error loc ExpressionResultUnused st
-  | Syntax.ReturnStmt expr -> check_expr expr st
-  | Syntax.IfStmt (cond, then_stmt, Some else_stmt) ->
+let rec check_stmt ?(in_loop = false) (stmt : Ast.stmt_node) st =
+  match stmt.desc with
+  | ExprStmt expr -> check_expr expr st
+  | AssignStmt (id, rhs) ->
+      (if not id.mut then add_error stmt.loc (AssignToImmutable id.name) st
+       else st)
+      |> check_expr rhs
+  | ReturnStmt (Some expr) -> check_expr expr st
+  | IfStmt (cond, then_stmt, Some else_stmt) ->
       st
       |> check_expr cond
       |> check_stmt ~in_loop then_stmt
       |> check_stmt ~in_loop else_stmt
-  | Syntax.IfStmt (cond, then_stmt, None) ->
+  | IfStmt (cond, then_stmt, None) ->
       check_expr cond st |> check_stmt ~in_loop then_stmt
-  | Syntax.WhileStmt (cond, body_stmt) ->
+  | WhileStmt (cond, body_stmt) ->
       check_expr cond st |> check_stmt ~in_loop:true body_stmt
-  | Syntax.ContinueStmt ->
-      if not in_loop then add_error loc ContinueOutsideLoop st else st
-  | Syntax.BreakStmt ->
-      if not in_loop then add_error loc BreakOutsideLoop st else st
-  | Syntax.BlockStmt stmts ->
-      let st' = List.fold_left (Fun.flip (check_stmt ~in_loop)) st stmts in
-      { st with errors = st'.errors }
+  | ContinueStmt ->
+      if not in_loop then add_error stmt.loc ContinueOutsideLoop st else st
+  | BreakStmt ->
+      if not in_loop then add_error stmt.loc BreakOutsideLoop st else st
+  | BlockStmt stmts -> check_list_fold (check_stmt ~in_loop) stmts st
   | _ -> st
 
-let check_ast (Located.At (loc, tree)) =
-  let st = List.fold_left (Fun.flip check_stmt) empty tree in
+let rec always_returns (stmt : Ast.stmt_node) =
+  match stmt.desc with
+  | ReturnStmt _ -> true
+  | IfStmt (cond, then_stmt, Some else_stmt) ->
+      always_returns then_stmt && always_returns else_stmt
+  | IfStmt (cond, then_stmt, None) -> false
+  | BlockStmt stmts -> List.exists always_returns stmts
+  | _ -> false
+
+let check_always_returns stmt st =
+  if always_returns stmt then st else add_error stmt.loc MissingReturn st
+
+let check_func_body (id : Id.t) params body st =
+  let st' = check_stmt body st in
+  match id.type_ with
+  | Types.FunType (_, x) when x != Types.VoidType -> check_always_returns body st'
+  | _ -> st'
+
+let check_has_main (top_decls : Ast.top_decl_node list) st =
+  let has_main =
+    List.exists
+      (fun (decl : Ast.top_decl_node) ->
+        match decl.desc with FuncTopDecl (id, _, _) -> id.name = "main")
+      top_decls
+  in
+  if has_main then st
+  else add_error Located.zero_location (Errors.UndeclaredIdentifier "main") st
+
+let check_ast (tree : Typedtree.t) =
+  let st =
+    check_list_fold
+      (fun (top_decl : Ast.top_decl_node) ->
+        match top_decl.desc with
+        | Typedtree.FuncTopDecl (id, params, Some body) ->
+            fun st -> check_func_body id params body st
+        | _ -> Fun.id)
+      tree.top_decls { errors = [] }
+    |> check_has_main tree.top_decls
+  in
   st.errors

@@ -1,55 +1,83 @@
 open Result.Syntax
 
-type loop_context = { cond_bb : Llvm.llbasicblock; end_bb : Llvm.llbasicblock }
+type loop_ctx = { cond_bb : Llvm.llbasicblock; end_bb : Llvm.llbasicblock }
 
 type t = {
   context : Llvm.llcontext;
   builder : Llvm.llbuilder;
   cur_module : Llvm.llmodule;
   mutable cur_func : Llvm.llvalue;
-  mutable loop_context : loop_context;
-  names : (string, Llvm.llvalue) Hashtbl.t;
+  mutable loop_ctx : loop_ctx;
+  names : (Llvm.llvalue * Llvm.lltype) array;
+  funcs : (Llvm.llvalue * Llvm.lltype) array;
 }
 
 type error = GetTargetError of string | WriteToFileError of string
 
-let const_i64 st x = Llvm.(const_of_int64 (i64_type st.context) x false)
+let i64_type st = Llvm.i64_type st.context
+let i32_type st = Llvm.i32_type st.context
+let i16_type st = Llvm.i16_type st.context
+let i8_type st = Llvm.i8_type st.context
+let i1_type st = Llvm.i1_type st.context
+let void_type st = Llvm.void_type st.context
+let string_type st = Llvm.pointer_type st.context
 
-let const_i1 st x =
-  Llvm.(const_of_int64 (i1_type st.context) (if x then 1L else 0L) false)
+let type_to_lltype st = function
+  | Types.Int8Type -> i8_type st
+  | Types.Int16Type -> i16_type st
+  | Types.Int32Type -> i32_type st
+  | Types.Int64Type -> i64_type st
+  | Types.BoolType -> i1_type st
+  | Types.StringType -> string_type st
+  | Types.VoidType -> void_type st
+  | _ -> failwith "unsupported type"
 
-let to_i64 st v = Llvm.(build_zext v (i64_type st.context) "" st.builder)
-let to_i1 st v = Llvm.(build_icmp Icmp.Ne v (const_i64 st 0L) "" st.builder)
 let cur_block st = Llvm.insertion_block st.builder
 let append_block st name = Llvm.append_block st.context name st.cur_func
 
 let gen_unop st op rhs =
   match op with
   | Syntax.NegOp -> Llvm.build_neg rhs "" st.builder
-  | Syntax.NotOp -> Llvm.build_not (to_i1 st rhs) "" st.builder |> to_i64 st
+  | Syntax.NotOp -> Llvm.build_not rhs "" st.builder
 
-let rec gen_expr st (Located.At (_, expr)) =
-  match expr with
-  | Syntax.IntLitExpr n -> const_i64 st n
-  | Syntax.BoolLitExpr value -> const_i64 st (if value then 1L else 0L)
-  | Syntax.IdentExpr id ->
-      let ptr = Hashtbl.find st.names id in
-      Llvm.build_load (Llvm.i64_type st.context) ptr "" st.builder
-  | Syntax.BinOpExpr (binop, lhs, rhs) -> gen_binop st binop lhs rhs
-  | Syntax.UnaryOpExpr (unop, rhs) -> gen_unop st unop (gen_expr st rhs)
-  | _ -> failwith "unsupported expr"
+let rec gen_expr st (expr : Typedtree.expr_node) =
+  match expr.desc with
+  | Typedtree.LitExpr (Lit.Int n) ->
+      Llvm.const_of_int64 (type_to_lltype st expr.type_) n true
+  | Typedtree.LitExpr (Lit.Bool b) ->
+      Llvm.const_int (i1_type st) (if b then 1 else 0)
+  | Typedtree.LitExpr (Lit.String s) ->
+      Llvm.build_global_stringptr s "" st.builder
+  | Typedtree.IdentExpr id ->
+      let ptr, type_ = st.names.(id.index) in
+      Llvm.build_load type_ ptr "" st.builder
+  | Typedtree.BinOpExpr (op, lhs, rhs) -> gen_binop st op lhs rhs
+  | Typedtree.UnaryOpExpr (op, rhs) -> gen_unop st op (gen_expr st rhs)
+  | Typedtree.CallExpr (id, args) ->
+      let func, func_type = st.funcs.(id.index) in
+      let arg_values = Array.of_list (List.map (gen_expr st) args) in
+      Llvm.build_call func_type func arg_values "" st.builder
+  | Typedtree.CastExpr (type_, e) ->
+      let value = gen_expr st e in
+      let dest_lltype = type_to_lltype st type_ in
+      let src_lltype = Llvm.type_of value in
+      let src_width = Llvm.integer_bitwidth src_lltype in
+      let dest_width = Llvm.integer_bitwidth dest_lltype in
+      if src_width < dest_width then
+        if src_width = 1 then Llvm.build_zext value dest_lltype "" st.builder
+        else Llvm.build_sext value dest_lltype "" st.builder
+      else if src_width > dest_width then
+        Llvm.build_trunc value dest_lltype "" st.builder
+      else value
+  | Typedtree.ErrorExpr _ -> failwith "unsupported expr"
 
-and gen_binop st op lhs_expr rhs_expr =
+and gen_binop st op (lhs : Typedtree.expr_node) (rhs : Typedtree.expr_node) =
   let icmp c =
-    Llvm.build_icmp c (gen_expr st lhs_expr) (gen_expr st rhs_expr) ""
-      st.builder
-    |> to_i64 st
+    Llvm.build_icmp c (gen_expr st lhs) (gen_expr st rhs) "" st.builder
   in
-  let eager build =
-    build (gen_expr st lhs_expr) (gen_expr st rhs_expr) "" st.builder
-  in
+  let eager build = build (gen_expr st lhs) (gen_expr st rhs) "" st.builder in
   let short_circuit ~is_and =
-    let lhs = to_i1 st (gen_expr st lhs_expr) in
+    let lhs = gen_expr st lhs in
     let lhs_bb = cur_block st in
 
     let rhs_bb = append_block st "logic.rhs" in
@@ -59,16 +87,17 @@ and gen_binop st op lhs_expr rhs_expr =
       if is_and then Llvm.build_cond_br lhs rhs_bb end_bb st.builder
       else Llvm.build_cond_br lhs end_bb rhs_bb st.builder
     in
-    let short_value = const_i1 st (not is_and) in
+    let short_value =
+      Llvm.const_int (i1_type st) (if not is_and then 1 else 0)
+    in
 
     Llvm.position_at_end rhs_bb st.builder;
-    let rhs = to_i1 st (gen_expr st rhs_expr) in
+    let rhs = gen_expr st rhs in
     let rhs_bb = cur_block st in
     let _ = Llvm.build_br end_bb st.builder in
 
     Llvm.position_at_end end_bb st.builder;
     Llvm.build_phi [ (short_value, lhs_bb); (rhs, rhs_bb) ] "" st.builder
-    |> to_i64 st
   in
 
   match op with
@@ -88,93 +117,164 @@ and gen_binop st op lhs_expr rhs_expr =
 let block_is_open st =
   st.builder |> Llvm.insertion_block |> Llvm.block_terminator |> Option.is_none
 
-let rec gen_stmt st (Located.At (_, stmt)) =
+let rec gen_stmt st (stmt : Typedtree.stmt_node) =
   if block_is_open st then
-    match stmt with
-    | Syntax.BlockStmt stmts -> List.iter (gen_stmt st) stmts
-    | Syntax.DeclStmt (_, At (_, id), expr) ->
-        let ptr = Llvm.(build_alloca (i64_type st.context) id st.builder) in
-        let () = Hashtbl.add st.names id ptr in
+    match stmt.desc with
+    | Typedtree.BlockStmt stmts -> List.iter (gen_stmt st) stmts
+    | Typedtree.DeclStmt ((id : Id.t), expr) ->
+        let llty = type_to_lltype st id.type_ in
+        let ptr = Llvm.build_alloca llty id.name st.builder in
+        st.names.(id.index) <- (ptr, llty);
         ignore @@ Llvm.build_store (gen_expr st expr) ptr st.builder
-    | Syntax.AssignStmt (At (_, id), expr) ->
-        let ptr = Hashtbl.find st.names id in
+    | Typedtree.AssignStmt ((id : Id.t), expr) ->
+        let ptr, _ = st.names.(id.index) in
         ignore @@ Llvm.build_store (gen_expr st expr) ptr st.builder
-    | Syntax.ReturnStmt expr ->
+    | Typedtree.ReturnStmt (Some expr) ->
         ignore @@ Llvm.build_ret (gen_expr st expr) st.builder
-    | Syntax.ContinueStmt ->
-        ignore @@ Llvm.build_br st.loop_context.cond_bb st.builder
-    | Syntax.BreakStmt ->
-        ignore @@ Llvm.build_br st.loop_context.end_bb st.builder
-    | Syntax.IfStmt (cond_expr, then_stmt, else_opt) ->
+    | Typedtree.ReturnStmt None -> ignore @@ Llvm.build_ret_void st.builder
+    | Typedtree.ContinueStmt ->
+        ignore @@ Llvm.build_br st.loop_ctx.cond_bb st.builder
+    | Typedtree.BreakStmt ->
+        ignore @@ Llvm.build_br st.loop_ctx.end_bb st.builder
+    | Typedtree.IfStmt (cond_expr, then_stmt, else_opt) ->
         let then_bb = append_block st "if.then" in
         let else_bb, ifcont_bb =
           match else_opt with
-          | Some _ -> (append_block st "if.else", append_block st "if.cont")
+          | Some _ ->
+              let else_bb = append_block st "if.else" in
+              let ifcont_bb = append_block st "if.cont" in
+              (else_bb, ifcont_bb)
           | None -> (fun x -> (x, x)) (append_block st "if.cont")
         in
 
-        let cond = to_i1 st (gen_expr st cond_expr) in
+        let cond = gen_expr st cond_expr in
         let _ = Llvm.build_cond_br cond then_bb else_bb st.builder in
 
         let _ = gen_branch st then_bb ifcont_bb then_stmt in
         let _ = Option.iter (gen_branch st else_bb ifcont_bb) else_opt in
 
         Llvm.position_at_end ifcont_bb st.builder
-    | Syntax.WhileStmt (cond_expr, body_stmt) ->
-        let prev_cond_bb = st.loop_context.cond_bb in
-        let prev_end_bb = st.loop_context.end_bb in
+    | Typedtree.WhileStmt (cond_expr, body_stmt) ->
+        let prev_cond_bb = st.loop_ctx.cond_bb in
+        let prev_end_bb = st.loop_ctx.end_bb in
 
         let cond_bb = append_block st "while.cond" in
         let body_bb = append_block st "while.body" in
         let end_bb = append_block st "while.end" in
 
-        st.loop_context <- { cond_bb; end_bb };
+        st.loop_ctx <- { cond_bb; end_bb };
         let _ = Llvm.build_br cond_bb st.builder in
 
         Llvm.position_at_end cond_bb st.builder;
-        let cond = to_i1 st (gen_expr st cond_expr) in
+        let cond = gen_expr st cond_expr in
         let _ = Llvm.build_cond_br cond body_bb end_bb st.builder in
 
         gen_branch st body_bb cond_bb body_stmt;
 
-        st.loop_context <- { cond_bb = prev_cond_bb; end_bb = prev_end_bb };
+        st.loop_ctx <- { cond_bb = prev_cond_bb; end_bb = prev_end_bb };
         Llvm.position_at_end end_bb st.builder
-    | _ -> assert false
+    | Typedtree.ExprStmt expr ->
+        let _ = gen_expr st expr in
+        ()
+    | Typedtree.ErrorStmt _ -> ()
 
-and gen_branch st bb cont_bb stmt =
+and gen_branch st bb cont_bb (stmt : Typedtree.stmt_node) =
   Llvm.position_at_end bb st.builder;
   gen_stmt st stmt;
   if block_is_open st then ignore @@ Llvm.build_br cont_bb st.builder
 
-let gen_ast st (Located.At (_, ast)) =
-  List.iter (Fun.compose ignore (gen_stmt st)) ast;
-  if block_is_open st then ignore @@ Llvm.build_ret (const_i64 st 0L) st.builder
+let gen_top_decl st (decl : Typedtree.top_decl_node) =
+  match decl.desc with
+  | Typedtree.FuncTopDecl (id, params, body_opt) ->
+      let ret_type =
+        match id.type_ with
+        | Types.FunType (_, ret) -> ret
+        | _ -> Types.VoidType
+      in
+      let func_type =
+        Llvm.function_type
+          (type_to_lltype st ret_type)
+          (Array.of_list
+             (List.map (fun (p : Id.t) -> type_to_lltype st p.type_) params))
+      in
+      let func =
+        match body_opt with
+        | Some _ -> Llvm.define_function id.name func_type st.cur_module
+        | None -> Llvm.declare_function id.name func_type st.cur_module
+      in
+      st.funcs.(id.index) <- (func, func_type)
 
-let rec emit ~ast ~module_name ~output_path =
+let gen_func_body st (id : Id.t) (params : Id.t list)
+    (body : Typedtree.stmt_node) =
+  let func, func_type = st.funcs.(id.index) in
+  st.cur_func <- func;
+  let bb = Llvm.entry_block func in
+  Llvm.position_at_end bb st.builder;
+
+  List.iteri
+    (fun ind (param : Id.t) ->
+      let param_value = Llvm.param func ind in
+      let lltype_ = type_to_lltype st param.type_ in
+      let ptr = Llvm.build_alloca lltype_ param.name st.builder in
+      let _ = Llvm.build_store param_value ptr st.builder in
+      st.names.(param.index) <- (ptr, lltype_))
+    params;
+
+  gen_stmt st body;
+
+  if block_is_open st then
+    let ret_type =
+      match id.type_ with Types.FunType (_, x) -> x | _ -> Types.VoidType
+    in
+    if ret_type = Types.VoidType then ignore @@ Llvm.build_ret_void st.builder
+    else
+      ignore
+      @@ Llvm.build_ret
+           (Llvm.const_null (type_to_lltype st ret_type))
+           st.builder
+
+let gen_ast st (tree : Typedtree.t) =
+  List.iter (gen_top_decl st) tree.top_decls;
+  List.iter
+    (fun (decl : Typedtree.top_decl_node) ->
+      match decl.desc with
+      | Typedtree.FuncTopDecl (id, params, Some body) ->
+          gen_func_body st id params body
+      | _ -> ())
+    tree.top_decls
+
+let rec emit ~(tree : Typedtree.t) ~num_ids ~module_name ~output_path =
   Llvm_all_backends.initialize ();
   let context = Llvm.create_context () in
   let cur_module = Llvm.create_module context module_name in
   let builder = Llvm.builder context in
-  let names = Hashtbl.create 16 in
 
-  let func_type = Llvm.function_type (Llvm.i64_type context) [||] in
-  let func = Llvm.define_function "main" func_type cur_module in
-  let bb = Llvm.entry_block func in
-  Llvm.position_at_end bb builder;
+  let default_ptr = Llvm.const_pointer_null (Llvm.pointer_type context) in
+  let default_type = Llvm.void_type context in
+  let names = Array.make num_ids (default_ptr, default_type) in
+  let funcs = Array.make num_ids (default_ptr, default_type) in
+
+  let cur_func =
+    Llvm.declare_function "" (Llvm.function_type default_type [||]) cur_module
+  in
+  let bb = Llvm.entry_block cur_func in
 
   let st =
     {
       context;
       cur_module;
-      cur_func = func;
+      cur_func;
       builder;
       names;
-      loop_context = { cond_bb = bb; end_bb = bb };
+      funcs;
+      loop_ctx = { cond_bb = bb; end_bb = bb };
     }
   in
 
   let* () = set_target st in
-  gen_ast st ast;
+  let () = gen_ast st tree in
+
+  Llvm.delete_function cur_func;
 
   try Ok (Llvm.print_module output_path st.cur_module)
   with Llvm.IoError s -> Error (WriteToFileError s)
