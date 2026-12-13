@@ -22,9 +22,12 @@ module TokenReport = struct
       | RParen -> "RPAREN"
       | LBrace -> "LBRACE"
       | RBrace -> "RBRACE"
+      | LBracket -> "LBRACKET"
+      | RBracket -> "RBRACKET"
       | Semi -> "SEMI"
       | Colon -> "COLON"
       | Comma -> "COMMA"
+      | Dot -> "DOT"
       | Assign -> "ASSIGN"
       | Plus -> "PLUS"
       | Minus -> "MINUS"
@@ -41,6 +44,7 @@ module TokenReport = struct
       | Not -> "NOT"
       | Extern -> "EXTERN"
       | Def -> "DEF"
+      | Struct -> "STRUCT"
       | Cast -> "CAST"
       (* *)
       | Int8 -> "INT8"
@@ -124,7 +128,9 @@ struct
     | Syntax.DeclStmt (mut, id, Located.At (_, type_), expr) ->
         make_node ~kind:"Declare"
           ~elems:[ ident_to_node id; expr_to_node expr ]
-          ~type_:(Types.to_string type_) ~mut:(if mut then "Var" else "Val") ()
+          ~type_:(Types.to_string type_)
+          ~mut:(if mut then "Var" else "Val")
+          ()
     | Syntax.AssignStmt (id, expr) ->
         make_node ~kind:"Assign"
           ~elems:[ ident_to_node id; expr_to_node expr ]

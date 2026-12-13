@@ -112,6 +112,7 @@ let read_ident st : Token.t res =
   (match str with
     | "extern" -> Token.Extern
     | "def" -> Token.Def
+    | "struct" -> Token.Struct
     | "val" -> Token.Val
     | "var" -> Token.Var
     | "return" -> Token.Return
@@ -152,6 +153,8 @@ let read_token st : Token.t Located.t res =
     | ')' -> one Token.RParen
     | '{' -> one Token.LBrace
     | '}' -> one Token.RBrace
+    | '[' -> one Token.LBracket
+    | ']' -> one Token.RBracket
     | '+' -> one Token.Plus
     | '-' -> one Token.Minus
     | '*' -> one Token.Star
@@ -159,6 +162,7 @@ let read_token st : Token.t Located.t res =
     | ';' -> one Token.Semi
     | ':' -> one Token.Colon
     | ',' -> one Token.Comma
+    | '.' -> one Token.Dot
     | '=' when next_is st '=' -> two Token.Eq
     | '=' -> one Token.Assign
     | '<' when next_is st '=' -> two Token.Le
