@@ -1,7 +1,8 @@
 type error = GetTargetError of string | WriteToFileError of string
 
 val emit :
-  ast:string Syntax.t Located.t ->
+  tree: Typedtree.t ->
+  num_ids: int ->
   module_name:string ->
   output_path:string ->
   (unit, error) result
