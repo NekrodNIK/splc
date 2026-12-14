@@ -3,6 +3,11 @@ open Parser_base
 let parse_ident =
   satisfy_map "ident" (function Ident id -> Some id | _ -> None)
 
+let parse_int =
+  satisfy_map "integer literal" (function
+    | NumberLiteral s -> Scanf.sscanf_opt s "%Lu" Fun.id
+    | _ -> None)
+
 let parse_binop =
   satisfy_map "binary operator" @@ function
   | Plus -> Some Syntax.AddOp
@@ -26,20 +31,27 @@ let parse_unop =
   | _ -> None
 
 let parse_type =
-  satisfy_map "type" @@ function
-  | Int8 -> Some Types.Int8Type
-  | Int16 -> Some Types.Int16Type
-  | Int32 -> Some Types.Int32Type
-  | Int64 -> Some Types.Int64Type
-  | Bool -> Some Types.BoolType
-  | String -> Some Types.StringType
-  | Void -> Some Types.VoidType
-  | _ -> None
+  let* (At (loc, ty)) =
+    satisfy_map "type" @@ function
+    | Int8 -> Some Types.Int8Type
+    | Int16 -> Some Types.Int16Type
+    | Int32 -> Some Types.Int32Type
+    | Int64 -> Some Types.Int64Type
+    | Bool -> Some Types.BoolType
+    | String -> Some Types.StringType
+    | Void -> Some Types.VoidType
+    | _ -> None
+  in
+  (let* _ = expect Token.LBracket in
+   let* (At (_, size)) = parse_int in
+   let+ _ = expect Token.RBracket in
+   Located.At (loc, Types.ArrayType (ty, size)))
+  <|> return (Located.At (loc, ty))
 
 let parse_type_annotation =
   (let* _ = expect Colon in
-   let+ typ = parse_type in
-   typ)
+   let+ ty = parse_type in
+   ty)
   <|> save_loc (return Types.UndefType)
 
 let recover_expr =
@@ -52,24 +64,23 @@ let parse_ident_expr =
   let+ parse_ident in
   Located.map (fun id -> Syntax.IdentExpr id) parse_ident
 
-let parse_intlit_expr =
-  satisfy_map "integer literal" @@ function
-  | NumberLiteral s ->
-      Option.map
-        (fun n -> Syntax.IntLitExpr n)
-        (Scanf.sscanf_opt s "%Lu" Fun.id)
-  | _ -> None
+let parse_litexpr_int =
+  let+ parse_int in
+  Located.map (fun n -> Syntax.LitExpr (Lit.Int n)) parse_int
 
-let parse_boollit_expr =
+let parse_litexpr_bool =
   satisfy_map "boolean literal" @@ function
-  | True -> Some (Syntax.BoolLitExpr true)
-  | False -> Some (Syntax.BoolLitExpr false)
+  | True -> Some (Syntax.LitExpr (Lit.Bool true))
+  | False -> Some (Syntax.LitExpr (Lit.Bool false))
   | _ -> None
 
-let parse_stringlit_expr =
+let parse_litexpr_string =
   satisfy_map "string literal" @@ function
-  | StringLiteral s -> Some (Syntax.StringLitExpr s)
+  | StringLiteral s -> Some (Syntax.LitExpr (Lit.String s))
   | _ -> None
+
+let parse_litexpr =
+  parse_litexpr_string <|> parse_litexpr_bool <|> parse_litexpr_int
 
 let rec parse_call_args () =
   let* (At (loc, _)) = expect LParen in
@@ -82,11 +93,27 @@ let rec parse_call_args () =
   let+ _ = expect RParen in
   Located.At (loc, params)
 
-and parse_call_expr () =
-  let* primary_expr = parse_primary_expr () in
-  (let+ (At (loc, args)) = parse_call_args () in
-   Located.At (loc, Syntax.CallExpr (primary_expr, args)))
-  <|> return primary_expr
+and parse_call_expr callee =
+  let+ (At (loc, args)) = parse_call_args () in
+  Located.At (loc, Syntax.CallExpr { callee; args })
+
+and parse_index_expr base =
+  let* (At (loc, _)) = expect Token.LBracket in
+  let* expr = parse_expr () in
+  let+ _ = expect Token.RBracket in
+  Located.At (loc, Syntax.IndexExpr { base; expr })
+
+and parse_field_expr base =
+  let* (At (loc, _)) = expect Token.Dot in
+  let+ field = parse_ident in
+  Located.At (loc, Syntax.FieldExpr { base; field })
+
+and parse_postfix_expr () =
+  let* expr = parse_primary_expr () in
+  parse_call_expr expr
+  <|> parse_index_expr expr
+  <|> parse_field_expr expr
+  <|> return expr
 
 and parse_cast_expr () =
   let* (At (loc, _)) = expect Cast in
@@ -96,18 +123,20 @@ and parse_cast_expr () =
          (Located.At
             ( loc,
               Syntax.CastExpr
-                ( At (err_loc, Types.VoidType),
-                  At (err_loc, Syntax.ErrorExpr error) ) )))
+                {
+                  ty = Types.UndefType;
+                  operand = Located.At (err_loc, Syntax.ErrorExpr error);
+                } )))
   in
 
   let* expr, has_errors =
     (let* _ = expect Lt in
-     let* typ = parse_type in
+     let* (At (_, ty)) = parse_type in
      let* _ = expect Gt in
      let* _ = expect LParen in
-     let* expr = parse_expr () in
+     let* operand = parse_expr () in
      let+ _ = expect RParen in
-     Located.At (loc, Syntax.CastExpr (typ, expr)))
+     Located.At (loc, Syntax.CastExpr { ty; operand }))
     |> with_recovery recovery
     |> has_errors
   in
@@ -124,30 +153,25 @@ and parse_primary_expr () =
     expr
   in
   recover_expr
-    (parse_stringlit_expr
-    <|> parse_intlit_expr
-    <|> parse_boollit_expr
-    <|> parse_ident_expr
-    <|> parse_cast_expr ()
-    <|> in_parens)
+    (parse_litexpr <|> parse_ident_expr <|> parse_cast_expr () <|> in_parens)
 
 and parse_unop_expr () =
-  (let* (At (loc, unop)) = parse_unop in
-   let+ rhs = parse_unop_expr () in
-   Located.At (loc, Syntax.UnaryOpExpr (unop, rhs)))
-  <|> parse_call_expr ()
+  (let* (At (loc, op)) = parse_unop in
+   let+ operand = parse_unop_expr () in
+   Located.At (loc, Syntax.UnaryExpr { op; operand }))
+  <|> parse_postfix_expr ()
 
 and parse_binop_expr prec =
   let rec loop lhs =
     begin
-      let* (Located.At (loc, binop)) = lookahead parse_binop in
-      let next_prec = Syntax.binop_precedence binop in
+      let* (Located.At (loc, op)) = lookahead parse_binop in
+      let next_prec = Syntax.binop_precedence op in
 
       match next_prec with
       | x when x > prec ->
           let* _ = parse_binop in
           let* rhs = parse_binop_expr next_prec in
-          loop (Located.At (loc, Syntax.BinOpExpr (binop, lhs, rhs)))
+          loop (Located.At (loc, Syntax.BinaryExpr { op; lhs; rhs }))
       | _ -> return lhs
     end
     <|> return lhs
@@ -184,14 +208,22 @@ let parse_decl_stmt =
       | Token.Var -> Some true
       | _ -> None)
   in
-  let* id = parse_ident in
-  let* typ = parse_type_annotation in
-  let+ expr =
-    recover_expr
-      (let* _ = expect Token.Assign in
-       parse_expr ())
+  let* (At (ident_loc, _) as ident) = parse_ident in
+  let* (At (loc, ty)) = parse_type_annotation in
+  let+ initial =
+    (let+ _ = lookahead (expect Semi) in
+     None)
+    <|> let+ expr =
+          recover_expr
+            (let* _ = expect Token.Assign in
+             parse_expr ())
+        in
+        Some expr
   in
-  Located.At (loc, Syntax.DeclStmt (mut, id, typ, expr))
+  Located.At
+    ( loc,
+      Syntax.DeclStmt
+        { mut; ident = Located.At (ident_loc, (ident, ty)); initial } )
 
 let parse_return_stmt =
   let* (At (loc, _)) = expect Token.Return in
@@ -204,10 +236,10 @@ let parse_return_stmt =
   Located.At (loc, Syntax.ReturnStmt expr)
 
 let parse_assign_stmt =
-  let* id = parse_ident in
+  let* ident = parse_ident in
   let* (At (loc, _)) = expect Token.Assign in
   let+ expr = parse_expr () in
-  Located.At (loc, Syntax.AssignStmt (id, expr))
+  Located.At (loc, Syntax.AssignStmt { ident; expr })
 
 let parse_continue_stmt =
   let+ (At (loc, _)) = expect Continue in
@@ -237,8 +269,7 @@ let rec parse_stmt () =
   parse_block_stmt ()
   <|> parse_cond_stmt ()
   <|> parse_while_stmt ()
-  <|> ((* TODO: replace this with takeWhile *)
-       let* _ = many (expect Semi) in
+  <|> (let* _ = many (expect Semi) in
        let* stmt, has_errors =
          parse_continue_stmt
          <|> parse_break_stmt
@@ -263,28 +294,28 @@ and parse_block_stmt () =
 and parse_cond_stmt () =
   let* (At (loc, _)) = expect Token.If in
   let* cond = parse_cond in
-  let* then_stmt = parse_stmt () in
-  let+ else_stmt =
+  let* then_br = parse_stmt () in
+  let+ else_br =
     (let* _ = expect Token.Else in
      let+ stmt = parse_stmt () in
      Some stmt)
     <|> return None
   in
-  Located.At (loc, Syntax.IfStmt (cond, then_stmt, else_stmt))
+  Located.At (loc, Syntax.IfStmt { cond; then_br; else_br })
 
 and parse_while_stmt () =
   let* (At (loc, _)) = expect Token.While in
   let* cond = parse_cond in
-  let+ stmt = parse_stmt () in
-  Located.At (loc, Syntax.WhileStmt (cond, stmt))
+  let+ body = parse_stmt () in
+  Located.At (loc, Syntax.WhileStmt { cond; body })
 
 let parse_params =
   let* _ = expect LParen in
   let* params =
     sep_by
-      (let* (At (loc, _) as id) = parse_ident in
-       let+ typ = parse_type_annotation in
-       Located.At (loc, Syntax.Param (id, typ)))
+      (let* (At (loc, _) as ident) = parse_ident in
+       let+ (At (_, ty)) = parse_type_annotation in
+       Located.At (loc, (ident, ty)))
       (expect Comma)
   in
   let+ _ = expect RParen in
@@ -293,24 +324,33 @@ let parse_params =
 let parse_extern_top_decl =
   let* (At (loc, _)) = expect Token.Extern in
   let* _ = expect Token.Def in
-  let* fun_ident = parse_ident in
+  let* ident = parse_ident in
   let* params = parse_params in
-  let* return_typ = parse_type_annotation in
+  let* (At (_, ret_ty)) = parse_type_annotation in
   let+ _ = expect Semi in
-  Located.At (loc, Syntax.ExternTopDecl (fun_ident, params, return_typ))
+  Located.At (loc, Syntax.FuncTopDecl { ident; params; ret_ty; body = None })
 
 let parse_fun_top_decl =
   let* (At (loc, _)) = expect Token.Def in
-  let* fun_ident = parse_ident in
+  let* ident = parse_ident in
   let* params = parse_params in
-  let* return_typ = parse_type_annotation in
-  let+ stmt = parse_block_stmt () in
-  Located.At (loc, Syntax.FuncTopDecl (fun_ident, params, return_typ, stmt))
+  let* (At (_, ret_ty)) = parse_type_annotation in
+  let+ body = parse_block_stmt () in
+  Located.At
+    (loc, Syntax.FuncTopDecl { ident; params; ret_ty; body = Some body })
+
+let parse_struct_top_decl =
+  let* (At (loc, _)) = expect Token.Struct in
+  let* ident = parse_ident in
+  let* _ = expect Token.LBrace in
+  let* fields = parse_params in
+  let+ _ = expect Token.RBrace in
+  Located.At (loc, Syntax.StructTopDecl { ident; fields })
 
 let parse_top_decl = parse_extern_top_decl <|> parse_fun_top_decl
-let parse_t = many parse_top_decl
+let parse_ast = many parse_top_decl
 
 let parse lex =
   let state = make_initial_state lex in
-  let ast, errors = run_parser parse_t state in
+  let ast, errors = run_parser parse_ast state in
   (ast, errors)

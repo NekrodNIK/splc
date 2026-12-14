@@ -80,11 +80,11 @@ and lexer_report lex lr_path =
 
 and parser_report lex pr_path =
   let parsetree, parser_errors = Spl.Parser.parse lex in
-  let renamedtree, renamer_errors, num_ids =
-    Spl.Renamer.rename (Spl.Located.get parsetree)
-  in
-  let typedtree, tc_errors = Spl.Tc.to_typedtree renamedtree in
-  let sema_errors = Spl.Sema.check_ast typedtree in
+  (* let renamedtree, renamer_errors, num_ids = *)
+    (* Spl.Renamer.rename (Spl.Located.get parsetree) *)
+  (* in *)
+  (* let typedtree, tc_errors = Spl.Tc.to_typedtree renamedtree in *)
+  (* let sema_errors = Spl.Sema.check_ast typedtree in *)
 
   let report = Spl.Report.report_ast parsetree in
   let () =
@@ -93,9 +93,10 @@ and parser_report lex pr_path =
   in
   not
     (List.is_empty parser_errors
-    && List.is_empty renamer_errors
-    && List.is_empty sema_errors
-    && List.is_empty tc_errors)
+    (* && List.is_empty renamer_errors *)
+    (* && List.is_empty sema_errors *)
+    (* && List.is_empty tc_errors *)
+    )
 
 let cmd =
   Cmd.v (Cmd.info "splc")
