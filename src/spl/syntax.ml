@@ -11,50 +11,58 @@ type binop =
   | GeOp
   | EqOp
   | NeOp
-[@@deriving show]
 
-type unop = NegOp | NotOp [@@deriving show]
+type unop = NegOp | NotOp
 
 type 'id expr =
-  | BinOpExpr of binop * 'id lexpr * 'id lexpr
-  | UnaryOpExpr of unop * 'id lexpr
+  | BinaryExpr of { op : binop; lhs : 'id lexpr; rhs : 'id lexpr }
+  | UnaryExpr of { op : unop; operand : 'id lexpr }
+  | CallExpr of { callee : 'id lexpr; args : 'id lexpr list }
+  | FieldExpr of { base : 'id lexpr; field : 'id lid }
+  | IndexExpr of { base : 'id lexpr; expr : 'id lexpr }
   | IdentExpr of 'id
-  | IntLitExpr of int64
-  | BoolLitExpr of bool
-  | StringLitExpr of string
-  | CallExpr of 'id lexpr * 'id lexpr list
-  | CastExpr of ltype * 'id lexpr
+  | LitExpr of Lit.t
+  | CastExpr of { ty : Types.t; operand : 'id lexpr }
   | ErrorExpr of lerror
-[@@deriving show]
 
 and 'id stmt =
-  | ExprStmt of 'id lexpr
+  | BlockStmt of 'id lstmt list
   | ReturnStmt of 'id lexpr option
-  | DeclStmt of bool * 'id lid * ltype * 'id lexpr
-  | AssignStmt of 'id lid * 'id lexpr
-  | IfStmt of 'id lexpr * 'id lstmt * 'id lstmt option
-  | WhileStmt of 'id lexpr * 'id lstmt
+  | ExprStmt of 'id lexpr
+  | DeclStmt of {
+      mut : bool;
+      ident : 'id typed_ident;
+      initial : 'id lexpr option;
+    }
+  | AssignStmt of { ident : 'id lid; expr : 'id lexpr }
+  | IfStmt of {
+      cond : 'id lexpr;
+      then_br : 'id lstmt;
+      else_br : 'id lstmt option;
+    }
+  | WhileStmt of { cond : 'id lexpr; body : 'id lstmt }
   | BreakStmt
   | ContinueStmt
-  | BlockStmt of 'id lstmt list
   | ErrorStmt of lerror
-[@@deriving show]
 
 and 'id top_decl =
-  | ExternTopDecl of 'id lid * 'id lparam list * ltype
-  | FuncTopDecl of 'id lid * 'id lparam list * ltype * 'id lstmt
-[@@deriving show]
+  | FuncTopDecl of {
+      ident : 'id lid;
+      params : 'id typed_ident list;
+      ret_ty : Types.t;
+      body : 'id lstmt option;
+    }
+  | StructTopDecl of { ident : 'id lid; fields : 'id typed_ident list }
 
-and 'id param = Param of 'id lid * ltype [@@deriving show]
-and 'id lparam = 'id param Located.t [@@deriving show]
-and 'id ltop_decl = 'id top_decl Located.t [@@deriving show]
-and 'id lstmt = 'id stmt Located.t [@@deriving show]
-and 'id lexpr = 'id expr Located.t [@@deriving show]
-and lerror = Errors.t Located.t [@@deriving show]
-and 'id lid = 'id Located.t [@@deriving show]
-and ltype = Types.t Located.t [@@deriving show]
+and 'id typed_ident = ('id lid * Types.t) Located.t
+and 'id ltop_decl = 'id top_decl Located.t
+and 'id lstmt = 'id stmt Located.t
+and 'id lexpr = 'id expr Located.t
+and lerror = Errors.t Located.t
+and 'id lid = 'id Located.t
+and ltype = Types.t Located.t
 
-type 'id t = 'id ltop_decl list [@@deriving show]
+type 'id t = 'id ltop_decl list
 
 let binop_precedence = function
   | AndOp | OrOp -> 1
@@ -80,4 +88,3 @@ let binop_to_string = function
   | DivOp -> "/"
 
 let unop_to_string = function NegOp -> "-" | NotOp -> "!"
-

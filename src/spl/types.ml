@@ -6,6 +6,7 @@ type t =
   | StringType
   | BoolType
   | VoidType
+  | ArrayType of t * int64
   | FunType of t list * t
   | UndefType
 [@@deriving show]
@@ -18,6 +19,7 @@ let rec to_string = function
   | StringType -> "String"
   | BoolType -> "Bool"
   | VoidType -> "Void"
+  | ArrayType (ty, size) -> [%string "%{to_string ty}[%{size#Int64}]"]
   | FunType (args, ret) ->
       let args_str = String.concat ", " (List.map to_string args) in
       let ret_str = to_string ret in

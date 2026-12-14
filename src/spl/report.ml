@@ -22,9 +22,12 @@ module TokenReport = struct
       | RParen -> "RPAREN"
       | LBrace -> "LBRACE"
       | RBrace -> "RBRACE"
+      | LBracket -> "LBRACKET"
+      | RBracket -> "RBRACKET"
       | Semi -> "SEMI"
       | Colon -> "COLON"
       | Comma -> "COMMA"
+      | Dot -> "DOT"
       | Assign -> "ASSIGN"
       | Plus -> "PLUS"
       | Minus -> "MINUS"
@@ -41,6 +44,7 @@ module TokenReport = struct
       | Not -> "NOT"
       | Extern -> "EXTERN"
       | Def -> "DEF"
+      | Struct -> "STRUCT"
       | Cast -> "CAST"
       (* *)
       | Int8 -> "INT8"
@@ -88,29 +92,38 @@ struct
   let rec expr_to_node (Located.At (loc, expr)) =
     let make_node = make_node ~line:loc.line ~column:loc.col in
     match expr with
-    | Syntax.BinOpExpr (op, lhs, rhs) ->
+    | Syntax.BinaryExpr { op; lhs; rhs } ->
         make_node ~kind:"BinOp"
           ~elems:[ expr_to_node lhs; expr_to_node rhs ]
           ~value:(Syntax.binop_to_string op)
           ()
-    | Syntax.UnaryOpExpr (op, expr) ->
+    | Syntax.UnaryExpr { op; operand } ->
         make_node ~kind:"Unary"
-          ~elems:[ expr_to_node expr ]
+          ~elems:[ expr_to_node operand ]
           ~value:(Syntax.unop_to_string op) ()
+    | Syntax.FieldExpr { base; field } ->
+        make_node ~kind:"FieldAccess"
+          ~elems:[ expr_to_node base; ident_to_node field ]
+          ()
+    | Syntax.IndexExpr { base; expr } ->
+        make_node ~kind:"Subscript"
+          ~elems:[ expr_to_node base; expr_to_node expr ]
+          ()
     | Syntax.IdentExpr id -> make_node ~kind:"Ident" ~value:(Id.to_string id) ()
-    | Syntax.StringLitExpr str -> make_node ~kind:"StringLiteral" ~value:str ()
-    | Syntax.IntLitExpr n ->
+    | Syntax.LitExpr (Lit.String str) ->
+        make_node ~kind:"StringLiteral" ~value:str ()
+    | Syntax.LitExpr (Lit.Int n) ->
         make_node ~kind:"IntLiteral" ~value:(Printf.sprintf "%Lu" n) ()
-    | Syntax.BoolLitExpr v ->
+    | Syntax.LitExpr (Lit.Bool v) ->
         make_node ~kind:"BoolLiteral" ~value:(Bool.to_string v) ()
-    | Syntax.CallExpr (callee, args) ->
+    | Syntax.CallExpr { callee; args } ->
         make_node ~kind:"Call"
           ~elems:(expr_to_node callee :: List.map expr_to_node args)
           ()
-    | Syntax.CastExpr (Located.At (_, type_), arg) ->
+    | Syntax.CastExpr { ty; operand } ->
         make_node ~kind:"Cast"
-          ~elems:[ expr_to_node arg ]
-          ~type_:(Types.to_string type_) ()
+          ~elems:[ expr_to_node operand ]
+          ~type_:(Types.to_string ty) ()
     | Syntax.ErrorExpr err -> error_to_node err
 
   let rec stmt_to_node (Located.At (loc, stmt)) =
@@ -121,21 +134,33 @@ struct
         make_node ~kind:"Return"
           ~elems:(Option.map expr_to_node expr_opt |> Option.to_list)
           ()
-    | Syntax.DeclStmt (mut, id, Located.At (_, type_), expr) ->
+    | Syntax.DeclStmt
+        { mut; ident = Located.At (loc, (Located.At (_, ident), ty)); initial }
+      ->
         make_node ~kind:"Declare"
-          ~elems:[ ident_to_node id; expr_to_node expr ]
-          ~type_:(Types.to_string type_) ~mut:(if mut then "Var" else "Val") ()
-    | Syntax.AssignStmt (id, expr) ->
+          ~elems:
+            (ident_to_node (At (loc, ident))
+            ::
+            (match initial with
+            | Some expr -> [ expr_to_node expr ]
+            | None -> []))
+          ~type_:(Types.to_string ty)
+          ~mut:(if mut then "Var" else "Val")
+          ()
+    | Syntax.AssignStmt { ident; expr } ->
         make_node ~kind:"Assign"
-          ~elems:[ ident_to_node id; expr_to_node expr ]
+          ~elems:[ ident_to_node ident; expr_to_node expr ]
           ()
-    | Syntax.IfStmt (cond, then_, Some else_) ->
+    | Syntax.IfStmt { cond; then_br; else_br = Some else_br } ->
         make_node ~kind:"If"
-          ~elems:[ expr_to_node cond; stmt_to_node then_; stmt_to_node else_ ]
+          ~elems:
+            [ expr_to_node cond; stmt_to_node then_br; stmt_to_node else_br ]
           ()
-    | Syntax.IfStmt (cond, then_, None) ->
-        make_node ~kind:"If" ~elems:[ expr_to_node cond; stmt_to_node then_ ] ()
-    | Syntax.WhileStmt (cond, body) ->
+    | Syntax.IfStmt { cond; then_br; else_br = None } ->
+        make_node ~kind:"If"
+          ~elems:[ expr_to_node cond; stmt_to_node then_br ]
+          ()
+    | Syntax.WhileStmt { cond; body } ->
         make_node ~kind:"While"
           ~elems:[ expr_to_node cond; stmt_to_node body ]
           ()
@@ -145,25 +170,32 @@ struct
         make_node ~kind:"Block" ~elems:(List.map stmt_to_node stmts) ()
     | Syntax.ErrorStmt err -> error_to_node err
 
-  let param_to_node (Located.At (loc, Syntax.Param (id, _))) =
+  let param_to_node (Located.At (loc, (ident, ty))) =
     make_node ~line:loc.line ~column:loc.col ~kind:"Param"
-      ~elems:[ ident_to_node id ]
+      ~elems:[ ident_to_node ident ]
+      ()
+
+  let field_to_node (Located.At (loc, (ident, ty))) =
+    make_node ~line:loc.line ~column:loc.col ~kind:"Field"
+      ~elems:[ ident_to_node ident ]
       ()
 
   let top_decl_to_node (Located.At (loc, top_decl)) =
     let make_node = make_node ~line:loc.line ~column:loc.col in
     match top_decl with
-    | Syntax.ExternTopDecl (id, params, At (_, return_type)) ->
+    | Syntax.FuncTopDecl { ident; params; ret_ty; body = None } ->
         make_node ~kind:"ExternDecl"
-          ~elems:(ident_to_node id :: List.map param_to_node params)
-          ~return_type:(Types.to_string return_type)
-          ()
-    | Syntax.FuncTopDecl (id, params, At (_, return_type), body) ->
+          ~elems:(ident_to_node ident :: List.map param_to_node params)
+          ~return_type:(Types.to_string ret_ty) ()
+    | Syntax.FuncTopDecl { ident; params; ret_ty; body = Some body } ->
         make_node ~kind:"FuncDecl"
           ~elems:
-            ((ident_to_node id :: List.map param_to_node params)
+            ((ident_to_node ident :: List.map param_to_node params)
             @ [ stmt_to_node body ])
-          ~return_type:(Types.to_string return_type)
+          ~return_type:(Types.to_string ret_ty) ()
+    | Syntax.StructTopDecl { ident; fields } ->
+        make_node ~kind:"Struct"
+          ~elems:(ident_to_node ident :: List.map field_to_node fields)
           ()
 
   let ast_to_node (Located.At (loc, ast)) =
