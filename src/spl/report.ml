@@ -63,12 +63,7 @@ module TokenReport = struct
     |> Yojson.Safe.to_basic
 end
 
-module SyntaxReport (Id : sig
-  type t
-
-  val to_string : t -> string
-end) =
-struct
+module SyntaxReport = struct
   type node = {
     line : int;
     column : int;
@@ -85,9 +80,8 @@ struct
     make_node ~kind:"Error" ~line:loc.line ~column:loc.col
       ~value:(Errors.to_string err) ()
 
-  let ident_to_node (Located.At (loc, id)) =
-    make_node ~kind:"Ident" ~line:loc.line ~column:loc.col
-      ~value:(Id.to_string id) ()
+  let ident_to_node (Located.At (loc, ident)) =
+    make_node ~kind:"Ident" ~line:loc.line ~column:loc.col ~value:ident ()
 
   let rec expr_to_node (Located.At (loc, expr)) =
     let make_node = make_node ~line:loc.line ~column:loc.col in
@@ -109,7 +103,7 @@ struct
         make_node ~kind:"Subscript"
           ~elems:[ expr_to_node base; expr_to_node expr ]
           ()
-    | Syntax.IdentExpr id -> make_node ~kind:"Ident" ~value:(Id.to_string id) ()
+    | Syntax.IdentExpr ident -> make_node ~kind:"Ident" ~value:ident ()
     | Syntax.LitExpr (Lit.String str) ->
         make_node ~kind:"StringLiteral" ~value:str ()
     | Syntax.LitExpr (Lit.Int n) ->
@@ -134,9 +128,7 @@ struct
         make_node ~kind:"Return"
           ~elems:(Option.map expr_to_node expr_opt |> Option.to_list)
           ()
-    | Syntax.DeclStmt
-        { mut; ident = Located.At (loc, (Located.At (_, ident), ty)); initial }
-      ->
+    | Syntax.DeclStmt { mut; ident = Located.At (_, ident), ty; initial } ->
         make_node ~kind:"Declare"
           ~elems:
             (ident_to_node (At (loc, ident))
@@ -170,12 +162,12 @@ struct
         make_node ~kind:"Block" ~elems:(List.map stmt_to_node stmts) ()
     | Syntax.ErrorStmt err -> error_to_node err
 
-  let param_to_node (Located.At (loc, (ident, ty))) =
+  let param_to_node ((Located.At (loc, _) as ident), ty) =
     make_node ~line:loc.line ~column:loc.col ~kind:"Param"
       ~elems:[ ident_to_node ident ]
       ()
 
-  let field_to_node (Located.At (loc, (ident, ty))) =
+  let field_to_node ((Located.At (loc, _) as ident), ty) =
     make_node ~line:loc.line ~column:loc.col ~kind:"Field"
       ~elems:[ ident_to_node ident ]
       ()
@@ -221,11 +213,5 @@ let report_lexer (lex : Lexer.t) : Yojson.Basic.t * bool =
   let l, f = loop [] lex false in
   (`List (List.rev l), f)
 
-module SyntaxReport_ = SyntaxReport (struct
-  type t = string
-
-  let to_string = Fun.id
-end)
-
 let report_ast (ast : 'id Syntax.t Located.t) : Yojson.Basic.t =
-  SyntaxReport_.ast_to_json ast
+  SyntaxReport.ast_to_json ast

@@ -208,7 +208,7 @@ let parse_decl_stmt =
       | Token.Var -> Some true
       | _ -> None)
   in
-  let* (At (ident_loc, _) as ident) = parse_ident in
+  let* ident = parse_ident in
   let* (At (loc, ty)) = parse_type_annotation in
   let+ initial =
     (let+ _ = lookahead (expect Semi) in
@@ -220,10 +220,7 @@ let parse_decl_stmt =
         in
         Some expr
   in
-  Located.At
-    ( loc,
-      Syntax.DeclStmt
-        { mut; ident = Located.At (ident_loc, (ident, ty)); initial } )
+  Located.At (loc, Syntax.DeclStmt { mut; ident = (ident, ty); initial })
 
 let parse_return_stmt =
   let* (At (loc, _)) = expect Token.Return in
@@ -315,7 +312,7 @@ let parse_params =
     sep_by
       (let* (At (loc, _) as ident) = parse_ident in
        let+ (At (_, ty)) = parse_type_annotation in
-       Located.At (loc, (ident, ty)))
+       (ident, ty))
       (expect Comma)
   in
   let+ _ = expect RParen in
