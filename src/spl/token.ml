@@ -40,15 +40,6 @@ type t =
   | Def
   | Struct
   | Cast
-  (* *)
-  | Int8
-  | Int16
-  | Int32
-  | Int64
-  | Bool
-  | Void
-  | String
-  (* *)
   | Error of Errors.t
   | Eof
 [@@deriving show]
@@ -94,15 +85,6 @@ let to_string token : string =
   | Def -> "def"
   | Struct -> "struct"
   | Cast -> "cast"
-  (* *)
-  | Int8 -> "Int8"
-  | Int16 -> "Int16"
-  | Int32 -> "Int32"
-  | Int64 -> "Int64"
-  | Bool -> "Bool"
-  | Void -> "Void"
-  | String -> "String"
-  (* *)
   | Error err -> Errors.to_string err
   | Eof -> ""
 
@@ -125,9 +107,4 @@ let length token =
   | Def -> 3
   | Struct -> 6
   | Cast -> 4
-  (* *)
-  | Int8 | Bool | Void -> 4
-  | Int16 | Int32 | Int64 -> 5
-  | String -> 6
-  (* *)
   | Error _ | Eof -> 0

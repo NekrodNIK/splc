@@ -5,6 +5,13 @@ module TokenReport = struct
   let to_json (Located.At (loc, (token : Token.t))) =
     let kind =
       match token with
+      | Ident "Int8" -> "INT8"
+      | Ident "Int16" -> "INT16"
+      | Ident "Int32" -> "INT32"
+      | Ident "Int64" -> "INT64"
+      | Ident "Bool" -> "BOOL"
+      | Ident "Void" -> "VOID"
+      | Ident "String" -> "STRING"
       | Ident _ -> "IDENT"
       | NumberLiteral _ -> "INT"
       | StringLiteral _ -> "STR"
@@ -46,15 +53,6 @@ module TokenReport = struct
       | Def -> "DEF"
       | Struct -> "STRUCT"
       | Cast -> "CAST"
-      (* *)
-      | Int8 -> "INT8"
-      | Int16 -> "INT16"
-      | Int32 -> "INT32"
-      | Int64 -> "INT64"
-      | Bool -> "BOOL"
-      | Void -> "VOID"
-      | String -> "STRING"
-      (* *)
       | Error _ -> "ERROR"
       | Eof -> "EOF"
     in

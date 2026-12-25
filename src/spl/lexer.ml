@@ -124,15 +124,6 @@ let read_ident st : Token.t res =
     | "true" -> Token.True
     | "false" -> Token.False
     | "cast" -> Token.Cast
-    (* *)
-    | "Int8" -> Token.Int8
-    | "Int16" -> Token.Int16
-    | "Int32" -> Token.Int32
-    | "Int64" -> Token.Int64
-    | "Bool" -> Token.Bool
-    | "Void" -> Token.Void
-    | "String" -> Token.String
-    (* *)
     | id -> Token.Ident id)
   |> Result.ok
 

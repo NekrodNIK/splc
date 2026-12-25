@@ -33,13 +33,13 @@ let parse_unop =
 let parse_type =
   let* (At (loc, ty)) =
     satisfy_map "type" @@ function
-    | Int8 -> Some Types.Int8Type
-    | Int16 -> Some Types.Int16Type
-    | Int32 -> Some Types.Int32Type
-    | Int64 -> Some Types.Int64Type
-    | Bool -> Some Types.BoolType
-    | String -> Some Types.StringType
-    | Void -> Some Types.VoidType
+    | Ident "Int8" -> Some Types.Int8Type
+    | Ident "Int16" -> Some Types.Int16Type
+    | Ident "Int32" -> Some Types.Int32Type
+    | Ident "Int64" -> Some Types.Int64Type
+    | Ident "Bool" -> Some Types.BoolType
+    | Ident "String" -> Some Types.StringType
+    | Ident "Void" -> Some Types.VoidType
     | _ -> None
   in
   (let* _ = expect Token.LBracket in
