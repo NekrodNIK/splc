@@ -126,20 +126,23 @@ module SyntaxReport = struct
         make_node ~kind:"Return"
           ~elems:(Option.map expr_to_node expr_opt |> Option.to_list)
           ()
-    | Syntax.DeclStmt { mut; ident = Located.At (_, ident), ty; initial } ->
-        make_node ~kind:"Declare"
-          ~elems:
-            (ident_to_node (At (loc, ident))
-            ::
-            (match initial with
-            | Some expr -> [ expr_to_node expr ]
-            | None -> []))
-          ~type_:(Types.to_string ty)
-          ~mut:(if mut then "Var" else "Val")
-          ()
-    | Syntax.AssignStmt { ident; expr } ->
+    | Syntax.DeclStmt { mut; ident; ty; initial } -> (
+        let make_node =
+          make_node ~kind:"Declare"
+            ~elems:
+              (ident_to_node ident
+              ::
+              (match initial with
+              | Some expr -> [ expr_to_node expr ]
+              | None -> []))
+            ~mut:(if mut then "Var" else "Val")
+        in
+        match ty with
+        | Some (Located.At (_, ty)) -> make_node ~type_:(Types.to_string ty) ()
+        | None -> make_node ())
+    | Syntax.AssignStmt { lhs; rhs } ->
         make_node ~kind:"Assign"
-          ~elems:[ ident_to_node ident; expr_to_node expr ]
+          ~elems:[ expr_to_node lhs; expr_to_node rhs ]
           ()
     | Syntax.IfStmt { cond; then_br; else_br = Some else_br } ->
         make_node ~kind:"If"
@@ -160,13 +163,13 @@ module SyntaxReport = struct
         make_node ~kind:"Block" ~elems:(List.map stmt_to_node stmts) ()
     | Syntax.ErrorStmt err -> error_to_node err
 
-  let param_to_node ((Located.At (loc, _) as ident), ty) =
+  let param_to_node ((Located.At (loc, _) as ident), _) =
     make_node ~line:loc.line ~column:loc.col ~kind:"Param"
       ~elems:[ ident_to_node ident ]
       ()
 
-  let field_to_node ((Located.At (loc, _) as ident), ty) =
-    make_node ~line:loc.line ~column:loc.col ~kind:"Field"
+  let field_to_node ((Located.At (loc, _) as ident), _) =
+    make_node ~line:loc.line ~column:loc.col ~kind:"Declare"
       ~elems:[ ident_to_node ident ]
       ()
 
@@ -174,17 +177,23 @@ module SyntaxReport = struct
     let make_node = make_node ~line:loc.line ~column:loc.col in
     match top_decl with
     | Syntax.FuncTopDecl { ident; params; ret_ty; body = None } ->
+        let return_type =
+          Option.map (fun (Located.At (_, ty)) -> Types.to_string ty) ret_ty
+        in
         make_node ~kind:"ExternDecl"
           ~elems:(ident_to_node ident :: List.map param_to_node params)
-          ~return_type:(Types.to_string ret_ty) ()
+          ?return_type ()
     | Syntax.FuncTopDecl { ident; params; ret_ty; body = Some body } ->
+        let return_type =
+          Option.map (fun (Located.At (_, ty)) -> Types.to_string ty) ret_ty
+        in
         make_node ~kind:"FuncDecl"
           ~elems:
             ((ident_to_node ident :: List.map param_to_node params)
             @ [ stmt_to_node body ])
-          ~return_type:(Types.to_string ret_ty) ()
+          ?return_type ()
     | Syntax.StructTopDecl { ident; fields } ->
-        make_node ~kind:"Struct"
+        make_node ~kind:"StructDecl"
           ~elems:(ident_to_node ident :: List.map field_to_node fields)
           ()
 

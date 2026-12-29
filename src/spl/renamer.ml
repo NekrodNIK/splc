@@ -7,8 +7,9 @@ type ctx = {
 }
 
 let add_error ctx loc error =
-  ctx.errors <- Located.At (loc, error) :: ctx.errors;
-  Located.At (loc, error)
+  let err = Located.At (loc, error) in
+  ctx.errors <- err :: ctx.errors;
+  err
 
 let with_scope ctx f =
   let old = ctx.env in
@@ -16,9 +17,13 @@ let with_scope ctx f =
   ctx.env <- old;
   x
 
-let make_id ctx name ty mut =
+let fresh_id ctx name ty mut =
   ctx.id_counter <- ctx.id_counter + 1;
   let id : Id.t = { index = ctx.id_counter; meta = { name; ty; mut } } in
+  id
+
+let make_id ctx name ty mut =
+  let id = fresh_id ctx name ty mut in
   ctx.env <- Env.add name id ctx.env;
   id
 
@@ -27,8 +32,12 @@ let rename_ident ctx loc name f f_err =
   | Some id -> f id
   | None -> f_err (add_error ctx loc (Errors.UndeclaredIdentifier name))
 
+let unwrap_ty = function
+  | Some (Located.At (_, ty)) -> ty
+  | None -> Types.VoidType
+
 let rename_param ctx (Located.At (loc, name), ty) =
-  (Located.At (loc, make_id ctx name ty false), ty)
+  (Located.At (loc, make_id ctx name (unwrap_ty ty) false), ty)
 
 let rec rename_expr ctx (Located.At (loc, expr)) =
   let expr' =
@@ -66,15 +75,14 @@ let rec rename_stmt ctx (Located.At (loc, stmt)) =
     | Syntax.ExprStmt expr -> Syntax.ExprStmt (rename_expr ctx expr)
     | Syntax.ReturnStmt expr_opt ->
         Syntax.ReturnStmt (Option.map (rename_expr ctx) expr_opt)
-    | Syntax.DeclStmt { mut; ident = At (loc, name), ty; initial } ->
-        let initial = Option.map (fun expr -> rename_expr ctx expr) initial in
-        Syntax.DeclStmt
-          { mut; ident = (At (loc, make_id ctx name ty mut), ty); initial }
-    | Syntax.AssignStmt { ident = At (loc, name); expr } ->
-        let expr' = rename_expr ctx expr in
-        rename_ident ctx loc name
-          (fun id -> Syntax.AssignStmt { ident = At (loc, id); expr = expr' })
-          (fun error -> Syntax.ErrorStmt error)
+    | Syntax.DeclStmt { mut; ident = Located.At (nloc, name); ty; initial } ->
+        let initial = Option.map (rename_expr ctx) initial in
+        let id = make_id ctx name (unwrap_ty ty) mut in
+        Syntax.DeclStmt { mut; ident = Located.At (nloc, id); ty; initial }
+    | Syntax.AssignStmt { lhs; rhs } ->
+        let lhs' = rename_expr ctx lhs in
+        let rhs' = rename_expr ctx rhs in
+        AssignStmt { lhs = lhs'; rhs = rhs' }
     | Syntax.IfStmt { cond; then_br; else_br } ->
         let cond = rename_expr ctx cond in
         let then_br = with_scope ctx (fun ctx -> rename_stmt ctx then_br) in
@@ -103,42 +111,31 @@ let rename_top_decl ctx (Located.At (loc, top_decl)) =
   let top_decl' =
     match top_decl with
     | Syntax.FuncTopDecl
-        { ident = Located.At (nloc, name); params; ret_ty; body = Some body } ->
+        { ident = Located.At (nloc, name); params; ret_ty; body } ->
         let id = Env.find name ctx.env in
         with_scope ctx @@ fun ctx ->
         let params' = List.map (rename_param ctx) params in
-        let body' = rename_stmt ctx body in
+        let body' = Option.map (rename_stmt ctx) body in
         Syntax.FuncTopDecl
           {
             ident = Located.At (nloc, id);
             params = params';
             ret_ty;
-            body = Some body';
+            body = body';
           }
-    | Syntax.FuncTopDecl
-        { ident = Located.At (nloc, func_name); params; ret_ty; body = None } ->
-        let id = Env.find func_name ctx.env in
-        with_scope ctx @@ fun ctx ->
-        let params' = List.map (rename_param ctx) params in
-        Syntax.FuncTopDecl
-          {
-            ident = Located.At (nloc, id);
-            params = params';
-            ret_ty;
-            body = None;
-          }
-    | Syntax.StructTopDecl x -> Syntax.StructTopDecl x
+    | Syntax.StructTopDecl { ident = Located.At (loc, name); fields } ->
+        let id = fresh_id ctx name (Types.NamedType name) false in
+        Syntax.StructTopDecl { ident = Located.At (loc, id); fields }
   in
   Located.At (loc, top_decl')
 
-let collect_top_decl ctx (Located.At (loc, top_decl)) =
+let collect_top_decl ctx (Located.At (_, top_decl)) =
   match top_decl with
-  | Syntax.FuncTopDecl { ident = At (nloc, name); params; ret_ty } ->
+  | Syntax.FuncTopDecl { ident = Located.At (_, name); params; ret_ty; _ } ->
+      let param_tys = List.map (fun (_, ty) -> unwrap_ty ty) params in
       ignore
-      @@ make_id ctx name
-           (Types.FunType (List.map (fun (_, ty) -> ty) params, ret_ty))
-           false
-  | _ -> ()
+      @@ make_id ctx name (Types.FunType (param_tys, unwrap_ty ret_ty)) false
+  | Syntax.StructTopDecl _ -> ()
 
 let rename tree =
   let ctx = { id_counter = 0; env = Env.empty; errors = [] } in
