@@ -1,1 +1,2 @@
-type t = { index : int; name : string; type_ : Types.t; mut : bool }
+type meta = { name : string; mutable ty : Types.t; mut : bool }
+type t = { index : int; meta : meta }

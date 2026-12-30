@@ -10,6 +10,7 @@ type t = {
   mutable loop_ctx : loop_ctx;
   names : (Llvm.llvalue * Llvm.lltype) array;
   funcs : (Llvm.llvalue * Llvm.lltype) array;
+  structs : (string, Llvm.lltype * (string * int) list) Hashtbl.t;
 }
 
 type error = GetTargetError of string | WriteToFileError of string
@@ -22,7 +23,7 @@ let i1_type st = Llvm.i1_type st.context
 let void_type st = Llvm.void_type st.context
 let string_type st = Llvm.pointer_type st.context
 
-let type_to_lltype st = function
+let rec type_to_lltype st = function
   | Types.Int8Type -> i8_type st
   | Types.Int16Type -> i16_type st
   | Types.Int32Type -> i32_type st
@@ -30,6 +31,9 @@ let type_to_lltype st = function
   | Types.BoolType -> i1_type st
   | Types.StringType -> string_type st
   | Types.VoidType -> void_type st
+  | Types.ArrayType (ty, size) ->
+      Llvm.array_type (type_to_lltype st ty) (Int64.to_int size)
+  | Types.NamedType name -> fst (Hashtbl.find st.structs name)
   | _ -> failwith "unsupported type"
 
 let cur_block st = Llvm.insertion_block st.builder
@@ -40,7 +44,31 @@ let gen_unop st op rhs =
   | Syntax.NegOp -> Llvm.build_neg rhs "" st.builder
   | Syntax.NotOp -> Llvm.build_not rhs "" st.builder
 
-let rec gen_expr st (expr : Typedtree.expr_node) =
+let rec gen_lvalue st (expr : Typedtree.expr_node) =
+  match expr.desc with
+  | Typedtree.IdentExpr id -> fst st.names.(id.index)
+  | Typedtree.FieldExpr (base, field) -> (
+      let base_ptr = gen_lvalue st base in
+      match base.type_ with
+      | Types.NamedType name ->
+          let struct_ty, fields = Hashtbl.find st.structs name in
+          let idx = List.assoc field fields in
+          Llvm.build_struct_gep struct_ty base_ptr idx "" st.builder
+      | _ -> failwith "expected struct type")
+  | Typedtree.IndexExpr (base, idx) ->
+      let base_ptr = gen_lvalue st base in
+      let idx_val = gen_expr st idx in
+      let base_llty = type_to_lltype st base.type_ in
+      let zero = Llvm.const_int (i64_type st) 0 in
+      Llvm.build_gep base_llty base_ptr [| zero; idx_val |] "" st.builder
+  | _ ->
+      let v = gen_expr st expr in
+      let ty = type_to_lltype st expr.type_ in
+      let ptr = Llvm.build_alloca ty "" st.builder in
+      ignore @@ Llvm.build_store v ptr st.builder;
+      ptr
+
+and gen_expr st (expr : Typedtree.expr_node) =
   match expr.desc with
   | Typedtree.LitExpr (Lit.Int n) ->
       Llvm.const_of_int64 (type_to_lltype st expr.type_) n true
@@ -51,6 +79,9 @@ let rec gen_expr st (expr : Typedtree.expr_node) =
   | Typedtree.IdentExpr id ->
       let ptr, type_ = st.names.(id.index) in
       Llvm.build_load type_ ptr "" st.builder
+  | Typedtree.FieldExpr _ | Typedtree.IndexExpr _ ->
+      let ptr = gen_lvalue st expr in
+      Llvm.build_load (type_to_lltype st expr.type_) ptr "" st.builder
   | Typedtree.BinOpExpr (op, lhs, rhs) -> gen_binop st op lhs rhs
   | Typedtree.UnaryOpExpr (op, rhs) -> gen_unop st op (gen_expr st rhs)
   | Typedtree.CallExpr (id, args) ->
@@ -121,14 +152,19 @@ let rec gen_stmt st (stmt : Typedtree.stmt_node) =
   if block_is_open st then
     match stmt.desc with
     | Typedtree.BlockStmt stmts -> List.iter (gen_stmt st) stmts
-    | Typedtree.DeclStmt ((id : Id.t), expr) ->
-        let llty = type_to_lltype st id.type_ in
-        let ptr = Llvm.build_alloca llty id.name st.builder in
+    | Typedtree.DeclStmt ((id : Id.t), expr_opt) ->
+        let llty = type_to_lltype st id.meta.ty in
+        let ptr = Llvm.build_alloca llty id.meta.name st.builder in
         st.names.(id.index) <- (ptr, llty);
-        ignore @@ Llvm.build_store (gen_expr st expr) ptr st.builder
-    | Typedtree.AssignStmt ((id : Id.t), expr) ->
-        let ptr, _ = st.names.(id.index) in
-        ignore @@ Llvm.build_store (gen_expr st expr) ptr st.builder
+        let value =
+          match expr_opt with
+          | Some expr -> gen_expr st expr
+          | None -> Llvm.const_null llty
+        in
+        ignore @@ Llvm.build_store value ptr st.builder
+    | Typedtree.AssignStmt (lhs, rhs) ->
+        let ptr = gen_lvalue st lhs in
+        ignore @@ Llvm.build_store (gen_expr st rhs) ptr st.builder
     | Typedtree.ReturnStmt (Some expr) ->
         ignore @@ Llvm.build_ret (gen_expr st expr) st.builder
     | Typedtree.ReturnStmt None -> ignore @@ Llvm.build_ret_void st.builder
@@ -183,11 +219,29 @@ and gen_branch st bb cont_bb (stmt : Typedtree.stmt_node) =
   gen_stmt st stmt;
   if block_is_open st then ignore @@ Llvm.build_br cont_bb st.builder
 
+let declare_struct st (decl : Typedtree.top_decl_node) =
+  match decl.desc with
+  | Typedtree.StructTopDecl (id, fields) ->
+      let llty = Llvm.named_struct_type st.context id.meta.name in
+      let field_indices = List.mapi (fun i (name, _) -> (name, i)) fields in
+      Hashtbl.replace st.structs id.meta.name (llty, field_indices)
+  | Typedtree.FuncTopDecl _ -> ()
+
+let define_struct st (decl : Typedtree.top_decl_node) =
+  match decl.desc with
+  | Typedtree.StructTopDecl (id, fields) ->
+      let llty, _ = Hashtbl.find st.structs id.meta.name in
+      let field_tys =
+        Array.of_list (List.map (fun (_, ty) -> type_to_lltype st ty) fields)
+      in
+      Llvm.struct_set_body llty field_tys false
+  | Typedtree.FuncTopDecl _ -> ()
+
 let gen_top_decl st (decl : Typedtree.top_decl_node) =
   match decl.desc with
   | Typedtree.FuncTopDecl (id, params, body_opt) ->
       let ret_type =
-        match id.type_ with
+        match id.meta.ty with
         | Types.FunType (_, ret) -> ret
         | _ -> Types.VoidType
       in
@@ -195,18 +249,19 @@ let gen_top_decl st (decl : Typedtree.top_decl_node) =
         Llvm.function_type
           (type_to_lltype st ret_type)
           (Array.of_list
-             (List.map (fun (p : Id.t) -> type_to_lltype st p.type_) params))
+             (List.map (fun (p : Id.t) -> type_to_lltype st p.meta.ty) params))
       in
       let func =
         match body_opt with
-        | Some _ -> Llvm.define_function id.name func_type st.cur_module
-        | None -> Llvm.declare_function id.name func_type st.cur_module
+        | Some _ -> Llvm.define_function id.meta.name func_type st.cur_module
+        | None -> Llvm.declare_function id.meta.name func_type st.cur_module
       in
       st.funcs.(id.index) <- (func, func_type)
+  | Typedtree.StructTopDecl _ -> ()
 
 let gen_func_body st (id : Id.t) (params : Id.t list)
     (body : Typedtree.stmt_node) =
-  let func, func_type = st.funcs.(id.index) in
+  let func, _ = st.funcs.(id.index) in
   st.cur_func <- func;
   let bb = Llvm.entry_block func in
   Llvm.position_at_end bb st.builder;
@@ -214,8 +269,8 @@ let gen_func_body st (id : Id.t) (params : Id.t list)
   List.iteri
     (fun ind (param : Id.t) ->
       let param_value = Llvm.param func ind in
-      let lltype_ = type_to_lltype st param.type_ in
-      let ptr = Llvm.build_alloca lltype_ param.name st.builder in
+      let lltype_ = type_to_lltype st param.meta.ty in
+      let ptr = Llvm.build_alloca lltype_ param.meta.name st.builder in
       let _ = Llvm.build_store param_value ptr st.builder in
       st.names.(param.index) <- (ptr, lltype_))
     params;
@@ -224,7 +279,7 @@ let gen_func_body st (id : Id.t) (params : Id.t list)
 
   if block_is_open st then
     let ret_type =
-      match id.type_ with Types.FunType (_, x) -> x | _ -> Types.VoidType
+      match id.meta.ty with Types.FunType (_, x) -> x | _ -> Types.VoidType
     in
     if ret_type = Types.VoidType then ignore @@ Llvm.build_ret_void st.builder
     else
@@ -234,6 +289,8 @@ let gen_func_body st (id : Id.t) (params : Id.t list)
            st.builder
 
 let gen_ast st (tree : Typedtree.t) =
+  List.iter (declare_struct st) tree.top_decls;
+  List.iter (define_struct st) tree.top_decls;
   List.iter (gen_top_decl st) tree.top_decls;
   List.iter
     (fun (decl : Typedtree.top_decl_node) ->
@@ -253,6 +310,7 @@ let rec emit ~(tree : Typedtree.t) ~num_ids ~module_name ~output_path =
   let default_type = Llvm.void_type context in
   let names = Array.make num_ids (default_ptr, default_type) in
   let funcs = Array.make num_ids (default_ptr, default_type) in
+  let structs = Hashtbl.create 16 in
 
   let cur_func =
     Llvm.declare_function "" (Llvm.function_type default_type [||]) cur_module
@@ -267,6 +325,7 @@ let rec emit ~(tree : Typedtree.t) ~num_ids ~module_name ~output_path =
       builder;
       names;
       funcs;
+      structs;
       loop_ctx = { cond_bb = bb; end_bb = bb };
     }
   in

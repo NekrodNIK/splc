@@ -11,59 +11,8 @@ type binop =
   | GeOp
   | EqOp
   | NeOp
-[@@deriving show]
 
-type unop = NegOp | NotOp [@@deriving show]
-
-type 'id expr =
-  | BinOpExpr of binop * 'id lexpr * 'id lexpr
-  | UnaryOpExpr of unop * 'id lexpr
-  | IdentExpr of 'id
-  | IntLitExpr of int64
-  | BoolLitExpr of bool
-  | StringLitExpr of string
-  | CallExpr of 'id lexpr * 'id lexpr list
-  | CastExpr of ltype * 'id lexpr
-  | ErrorExpr of lerror
-[@@deriving show]
-
-and 'id stmt =
-  | ExprStmt of 'id lexpr
-  | ReturnStmt of 'id lexpr option
-  | DeclStmt of bool * 'id lid * ltype * 'id lexpr
-  | AssignStmt of 'id lid * 'id lexpr
-  | IfStmt of 'id lexpr * 'id lstmt * 'id lstmt option
-  | WhileStmt of 'id lexpr * 'id lstmt
-  | BreakStmt
-  | ContinueStmt
-  | BlockStmt of 'id lstmt list
-  | ErrorStmt of lerror
-[@@deriving show]
-
-and 'id top_decl =
-  | ExternTopDecl of 'id lid * 'id lparam list * ltype
-  | FuncTopDecl of 'id lid * 'id lparam list * ltype * 'id lstmt
-[@@deriving show]
-
-and 'id param = Param of 'id lid * ltype [@@deriving show]
-and 'id lparam = 'id param Located.t [@@deriving show]
-and 'id ltop_decl = 'id top_decl Located.t [@@deriving show]
-and 'id lstmt = 'id stmt Located.t [@@deriving show]
-and 'id lexpr = 'id expr Located.t [@@deriving show]
-and lerror = Errors.t Located.t [@@deriving show]
-and 'id lid = 'id Located.t [@@deriving show]
-and ltype = Types.t Located.t [@@deriving show]
-
-type 'id t = 'id ltop_decl list [@@deriving show]
-
-let binop_precedence = function
-  | AndOp | OrOp -> 1
-  | EqOp | NeOp -> 2
-  | LtOp | LeOp | GtOp | GeOp -> 3
-  | AddOp | SubOp -> 4
-  | MulOp | DivOp -> 5
-
-let binop_min_precedence = 1
+type unop = NegOp | NotOp
 
 let binop_to_string = function
   | AndOp -> "&&"
@@ -81,3 +30,55 @@ let binop_to_string = function
 
 let unop_to_string = function NegOp -> "-" | NotOp -> "!"
 
+type 'id expr =
+  | BinaryExpr of { op : binop; lhs : 'id lexpr; rhs : 'id lexpr }
+  | UnaryExpr of { op : unop; operand : 'id lexpr }
+  | CallExpr of { callee : 'id lexpr; args : 'id lexpr list }
+  | FieldExpr of { base : 'id lexpr; field : lstring }
+  | IndexExpr of { base : 'id lexpr; expr : 'id lexpr }
+  | IdentExpr of 'id
+  | LitExpr of Lit.t
+  | CastExpr of { ty : Types.t; operand : 'id lexpr }
+  | ErrorExpr of lerror
+
+and 'id stmt =
+  | BlockStmt of 'id lstmt list
+  | ReturnStmt of 'id lexpr option
+  | ExprStmt of 'id lexpr
+  | DeclStmt of {
+      mut : bool;
+      ident : 'id lid;
+      ty : lty option;
+      initial : 'id lexpr option;
+    }
+  | AssignStmt of { lhs : 'id lexpr; rhs : 'id lexpr }
+  | IfStmt of {
+      cond : 'id lexpr;
+      then_br : 'id lstmt;
+      else_br : 'id lstmt option;
+    }
+  | WhileStmt of { cond : 'id lexpr; body : 'id lstmt }
+  | BreakStmt
+  | ContinueStmt
+  | ErrorStmt of lerror
+
+and 'id top_decl =
+  | FuncTopDecl of {
+      ident : 'id lid;
+      params : 'id param list;
+      ret_ty : lty option;
+      body : 'id lstmt option;
+    }
+  | StructTopDecl of { ident : 'id lid; fields : field list }
+
+and 'id ltop_decl = 'id top_decl Located.t
+and 'id lstmt = 'id stmt Located.t
+and 'id lexpr = 'id expr Located.t
+and lerror = Errors.t Located.t
+and 'id lid = 'id Located.t
+and lty = Types.t Located.t
+and lstring = string Located.t
+and 'id param = 'id lid * lty option
+and field = lstring * lty option
+
+type 'id t = 'id ltop_decl list
